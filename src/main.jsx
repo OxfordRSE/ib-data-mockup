@@ -54,11 +54,9 @@ const DEFAULT_LABEL_SET = {
   name: 'Sensitivity defaults',
   labels: DEFAULT_LABELS,
   assignments: {
-    credentials: ['pii'],
+    credentials: ['anon'],
     studentCredentials: ['pii'],
-    rewriteMap: ['pseudo'],
-    surveyResponses: ['pseudo'],
-    relabelledSurveyResponses: ['anon-risk'],
+    surveyResponses: ['anon-risk'],
     staticAggregated: ['anon'],
     dynamicAggregated: ['anon-risk'],
   },
@@ -549,16 +547,20 @@ function DynamicAggregatedSection({
   schoolToTtp,
   schoolLookup,
 }) {
-  const { surveys, relabelledSurveyResponses, schools, yearGroups, waves } = dataset;
+  const { surveys, surveyResponses, schools, yearGroups, waves } = dataset;
+  const suppressionThreshold = 5;
   const ethnicityOptions = useMemo(
-      () => Array.from(new Set(relabelledSurveyResponses.map((r) => r.ethnicity))).sort(),
-      [relabelledSurveyResponses],
+      () => Array.from(new Set(surveyResponses.map((r) => r.ethnicity))).sort(),
+      [surveyResponses],
   );
 
   const groupingChoices = [
     { value: 'schoolId', label: 'School' },
     { value: 'yearGroup', label: 'Yeargroup' },
     { value: 'ethnicity', label: 'Ethnicity' },
+    { value: 'gender', label: 'Gender' },
+    { value: 'firstLanguage', label: 'First language' },
+    { value: 'sesCode', label: 'SES code' },
     { value: 'ttpId', label: 'Trusted third party' },
   ];
 
@@ -567,20 +569,11 @@ function DynamicAggregatedSection({
     yearGroup: 'all',
     wave: 'all',
     ethnicity: 'all',
-    thresholdSurveyId: surveys[0].id,
-    comparator: '>',
-    surveyValue: '0',
   });
   const [displaySurveyId, setDisplaySurveyId] = useState(surveys[0].id);
   const [groupingSelections, setGroupingSelections] = useState(['schoolId', 'yearGroup', 'ethnicity']);
-  const [suppressionThreshold, setSuppressionThreshold] = useState(5);
+  const [displayMode, setDisplayMode] = useState('both');
   const chartRef = useRef(null);
-
-  useEffect(() => {
-    if (!surveys.find((s) => s.id === filters.thresholdSurveyId)) {
-      setFilters((prev) => ({ ...prev, thresholdSurveyId: surveys[0].id }));
-    }
-  }, [filters.thresholdSurveyId, surveys]);
 
   useEffect(() => {
     if (!surveys.find((s) => s.id === displaySurveyId)) {
@@ -599,35 +592,24 @@ function DynamicAggregatedSection({
   );
 
   const filteredResponses = useMemo(
-      () => relabelledSurveyResponses.filter((resp) => {
+      () => surveyResponses.filter((resp) => {
         const schoolMatch = filters.school === 'all' || resp.schoolId === filters.school;
         const yearMatch = filters.yearGroup === 'all' || resp.yearGroup === filters.yearGroup;
         const waveMatch = filters.wave === 'all' || resp.wave === filters.wave;
         const ethnicityMatch = filters.ethnicity === 'all' || resp.ethnicity === filters.ethnicity;
         return schoolMatch && yearMatch && waveMatch && ethnicityMatch;
       }),
-      [filters, relabelledSurveyResponses],
+      [filters, surveyResponses],
   );
 
   const aggregated = useMemo(
       () => aggregateResponses(filteredResponses, surveys, groupingFields, suppressionThreshold, schoolToTtp),
-      [filteredResponses, groupingFields, suppressionThreshold, schoolToTtp, surveys],
+      [filteredResponses, groupingFields, schoolToTtp, surveys],
   );
 
-  const valueFiltered = useMemo(() => {
-    const threshold = Number(filters.surveyValue);
-    const hasThreshold = filters.surveyValue !== '' && Number.isFinite(threshold);
-    return aggregated.filter((row) => {
-      const target = Number(row[`${filters.thresholdSurveyId}-mean`]);
-      if (!hasThreshold) return true;
-      if (filters.comparator === '<') return target < threshold;
-      return target > threshold;
-    });
-  }, [aggregated, filters.comparator, filters.thresholdSurveyId, filters.surveyValue]);
-
   const unsuppressedKeys = useMemo(
-      () => new Set(valueFiltered.filter((row) => !row.suppressed).map((row) => row.groupKey)),
-      [valueFiltered],
+      () => new Set(aggregated.filter((row) => !row.suppressed).map((row) => row.groupKey)),
+      [aggregated],
   );
 
   const graphResponses = useMemo(
@@ -637,19 +619,32 @@ function DynamicAggregatedSection({
 
   const sortedAggregates = useMemo(() => {
     const waveOrder = Object.fromEntries(waves.map((w, idx) => [w, idx]));
-    return [...valueFiltered].sort((a, b) => (waveOrder[a.wave] ?? 0) - (waveOrder[b.wave] ?? 0));
-  }, [valueFiltered, waves]);
+    return [...aggregated].sort((a, b) => (waveOrder[a.wave] ?? 0) - (waveOrder[b.wave] ?? 0));
+  }, [aggregated, waves]);
 
   const dynamicColumns = useMemo(() => {
     const survey = surveys.find((s) => s.id === displaySurveyId) || surveys[0];
     const surveyLabel = survey?.name || displaySurveyId;
-    const baseColumns = [
-      { key: 'ttpId', label: 'TTP' },
-      { key: 'schoolId', label: 'School', render: (v) => schoolLookup[v] || v || '—' },
-      { key: 'yearGroup', label: 'Yeargroup' },
-      { key: 'ethnicity', label: 'Ethnicity' },
-      { key: 'wave', label: 'Wave' },
-    ];
+    const groupingColumns = groupingWithoutWave.map((field) => {
+      switch (field) {
+        case 'schoolId':
+          return { key: 'schoolId', label: 'School', render: (v) => schoolLookup[v] || v || '—' };
+        case 'yearGroup':
+          return { key: 'yearGroup', label: 'Yeargroup' };
+        case 'ethnicity':
+          return { key: 'ethnicity', label: 'Ethnicity' };
+        case 'gender':
+          return { key: 'gender', label: 'Gender' };
+        case 'firstLanguage':
+          return { key: 'firstLanguage', label: 'First language' };
+        case 'sesCode':
+          return { key: 'sesCode', label: 'SES code' };
+        case 'ttpId':
+          return { key: 'ttpId', label: 'TTP' };
+        default:
+          return { key: field, label: field };
+      }
+    });
     const surveyColumns = survey
         ? [
           { key: `${survey.id}-n`, label: `${surveyLabel} N` },
@@ -657,10 +652,11 @@ function DynamicAggregatedSection({
           { key: `${survey.id}-ci95`, label: `${surveyLabel} 95% CI` },
         ]
         : [];
-    return [...baseColumns, ...surveyColumns, { key: 'notes', label: 'Notes' }];
-  }, [displaySurveyId, schoolLookup, surveys]);
+    return [{ key: 'wave', label: 'Wave' }, ...groupingColumns, ...surveyColumns, { key: 'notes', label: 'Notes' }];
+  }, [displaySurveyId, groupingWithoutWave, schoolLookup, surveys]);
 
   useEffect(() => {
+    if (displayMode === 'table') return;
     if (!chartRef.current) return;
 
     const hasData = graphResponses.length > 0;
@@ -672,7 +668,7 @@ function DynamicAggregatedSection({
         title: 'No unsuppressed data to chart',
         xaxis: { visible: false },
         yaxis: { visible: false },
-        annotations: [{ text: 'Adjust filters or suppression threshold to view trends', showarrow: false }],
+        annotations: [{ text: 'Adjust filters to view trends', showarrow: false }],
       }, { responsive: true });
       return;
     }
@@ -686,6 +682,12 @@ function DynamicAggregatedSection({
           return 'yeargroup';
         case 'ethnicity':
           return 'ethnicity';
+        case 'gender':
+          return 'gender';
+        case 'firstLanguage':
+          return 'first language';
+        case 'sesCode':
+          return 'SES code';
         case 'ttpId':
           return 'trusted third party';
         default:
@@ -699,6 +701,9 @@ function DynamicAggregatedSection({
         if (field === 'schoolId') return schoolLookup[extended.schoolId] || extended.schoolId || 'All schools';
         if (field === 'yearGroup') return extended.yearGroup || 'All yeargroups';
         if (field === 'ethnicity') return extended.ethnicity || 'All ethnicities';
+        if (field === 'gender') return extended.gender || 'All genders';
+        if (field === 'firstLanguage') return extended.firstLanguage || 'All languages';
+        if (field === 'sesCode') return extended.sesCode || 'All SES codes';
         if (field === 'ttpId') return extended.ttpId || 'All TTPs';
         return extended[field] || 'All';
       });
@@ -817,7 +822,7 @@ function DynamicAggregatedSection({
       });
     }
 
-    Plotly.react(chartRef.current, traces, {
+Plotly.react(chartRef.current, traces, {
       title: groupingWithoutWave.length
           ? `Means by ${groupingWithoutWave.map(describeGroupingField).join(' / ')} across waves`
           : 'Means across waves',
@@ -826,17 +831,17 @@ function DynamicAggregatedSection({
       legend: { orientation: 'h' },
       margin: { t: 50, r: 10, l: 60, b: 40 },
     }, { responsive: true });
-  }, [displaySurveyId, filters.wave, graphResponses, groupingWithoutWave, schoolLookup, schoolToTtp, surveys, valueFiltered, waves]);
+  }, [displayMode, displaySurveyId, filters.wave, graphResponses, groupingWithoutWave, schoolLookup, schoolToTtp, surveys, waves]);
 
   return (
       <div className="section-card">
         <details open className="space-y-3">
           <summary className="flex items-center gap-2">
             <span className="text-primary">◆</span>
-            <span className="flex items-center gap-2">Dynamic aggregated data</span>
+            <span className="flex items-center gap-2">School Dashboard example</span>
           </summary>
           <div className="space-y-3">
-            <p className="small-note">Adjust the grouping level, suppression threshold, and numeric filters to explore responsive aggregates. Choose the display survey for table/chart columns; the threshold survey only affects the comparator filter. Suppressed rows remain visible in the table with a red background but are excluded from the chart.</p>
+            <p className="small-note">Labelled survey responses (anonymous, at-risk) feed this dashboard. Adjust grouping and display to explore safe aggregates. Suppressed rows stay visible for context but are excluded from charts.</p>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="space-y-2">
@@ -850,7 +855,7 @@ function DynamicAggregatedSection({
                     schoolToTtp={schoolToTtp}
                     ethnicities={ethnicityOptions}
                 />
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-2">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-2">
                   <label className="daisy-select space-y-1">
                     <span>Display survey</span>
                     <select value={displaySurveyId} onChange={(e) => setDisplaySurveyId(e.target.value)}>
@@ -861,33 +866,24 @@ function DynamicAggregatedSection({
                       ))}
                     </select>
                   </label>
-                  <label className="daisy-select space-y-1">
-                    <span>Threshold target survey</span>
-                    <select value={filters.thresholdSurveyId} onChange={(e) => setFilters((prev) => ({ ...prev, thresholdSurveyId: e.target.value }))}>
-                      {surveys.map((survey) => (
-                          <option key={survey.id} value={survey.id}>
-                            {survey.name}
-                          </option>
+                  <div className="space-y-1">
+                    <span className="text-sm font-medium text-base-content/70">Display mode</span>
+                    <div className="btn-group">
+                      {['table', 'chart', 'both'].map((mode) => (
+                          <button
+                              key={mode}
+                              type="button"
+                              className={clsx('btn btn-sm', {
+                                'btn-active btn-primary': displayMode === mode,
+                                'btn-outline': displayMode !== mode,
+                              })}
+                              onClick={() => setDisplayMode(mode)}
+                          >
+                            {mode === 'table' ? 'Table' : mode === 'chart' ? 'Graph' : 'Both'}
+                          </button>
                       ))}
-                    </select>
-                  </label>
-                  <label className="daisy-select space-y-1">
-                    <span>Comparator</span>
-                    <select value={filters.comparator} onChange={(e) => setFilters((prev) => ({ ...prev, comparator: e.target.value }))}>
-                      <option value=">">&gt;</option>
-                      <option value="<">&lt;</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="text-sm font-medium text-base-content/70">Survey total threshold</span>
-                    <input
-                        type="number"
-                        className="input input-bordered input-sm w-full"
-                        value={filters.surveyValue}
-                        onChange={(e) => setFilters((prev) => ({ ...prev, surveyValue: e.target.value }))}
-                        placeholder="10"
-                    />
-                  </label>
+                    </div>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
 
@@ -913,16 +909,6 @@ function DynamicAggregatedSection({
                     </div>
                     <p className="small-note">Choose one or more fields to group by; leave all unchecked to aggregate everything.</p>
                   </div>
-                  <label className="space-y-1">
-                    <span className="text-sm font-medium text-base-content/70">Suppression threshold</span>
-                    <input
-                        type="number"
-                        min={1}
-                        className="input input-bordered input-sm w-full"
-                        value={suppressionThreshold}
-                        onChange={(e) => setSuppressionThreshold(Number(e.target.value) || 0)}
-                    />
-                  </label>
                 </div>
               </div>
 
@@ -946,11 +932,15 @@ function DynamicAggregatedSection({
               </div>
             </div>
 
-            <DataTable columns={dynamicColumns} rows={sortedAggregates} />
+            {['table', 'both'].includes(displayMode) && (
+                <DataTable columns={dynamicColumns} rows={sortedAggregates} />
+            )}
 
-            <div className="chart-box mt-4">
-              <div ref={chartRef} className="h-[420px]" />
-            </div>
+            {['chart', 'both'].includes(displayMode) && (
+                <div className="chart-box mt-4">
+                  <div ref={chartRef} className="h-[420px]" />
+                </div>
+            )}
           </div>
         </details>
       </div>
@@ -1171,7 +1161,7 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
   const [surveyId, setSurveyId] = useState(surveys[0].id);
   const [schoolId, setSchoolId] = useState(schools[0].id);
   const [yearGroup, setYearGroup] = useState(yearGroups[0]);
-  const [studentUid, setStudentUid] = useState('all');
+  const [studentLogin, setStudentLogin] = useState('all');
   const chartRef = useRef(null);
 
   const survey = useMemo(() => surveys.find((s) => s.id === surveyId), [surveyId, surveys]);
@@ -1184,16 +1174,16 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
   const studentOptions = useMemo(() => {
     const pool = responses
         .filter((r) => r.schoolId === schoolId && r.yearGroup === yearGroup)
-        .map((r) => r.uid);
+        .map((r) => r.loginId);
     const unique = Array.from(new Set(pool)).sort();
-    return [{ value: 'all', label: 'Yeargroup average' }, ...unique.map((uid) => ({ value: uid, label: uid }))];
+    return [{ value: 'all', label: 'Yeargroup average' }, ...unique.map((loginId) => ({ value: loginId, label: loginId }))];
   }, [responses, schoolId, yearGroup]);
 
   useEffect(() => {
-    if (!studentOptions.find((opt) => opt.value === studentUid)) {
-      setStudentUid('all');
+    if (!studentOptions.find((opt) => opt.value === studentLogin)) {
+      setStudentLogin('all');
     }
-  }, [studentOptions, studentUid]);
+  }, [studentOptions, studentLogin]);
 
   useEffect(() => {
     if (!chartRef.current || !survey) return;
@@ -1204,8 +1194,8 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
     const traces = itemKeys.map((key, idx) => {
       const y = orderedWaves.map((wave) => {
         const entries = base.filter((r) => r.wave === wave);
-        if (studentUid !== 'all') {
-          const studentEntry = entries.find((r) => r.uid === studentUid);
+        if (studentLogin !== 'all') {
+          const studentEntry = entries.find((r) => r.loginId === studentLogin);
           const val = Number(studentEntry?.[key]);
           return Number.isFinite(val) ? val : null;
         }
@@ -1230,7 +1220,7 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
         chartRef.current,
         traces,
         {
-          title: `${survey.name} item scores (${studentUid === 'all' ? 'yeargroup mean' : studentUid})`,
+          title: `${survey.name} item scores (${studentLogin === 'all' ? 'yeargroup mean' : studentLogin})`,
           yaxis: { title: 'Item score', range: [0, 3], dtick: 1, zeroline: false },
           xaxis: { title: 'Wave' },
           legend: { orientation: 'h' },
@@ -1238,11 +1228,11 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
         },
         { responsive: true },
     );
-  }, [responses, survey, waves, schoolId, yearGroup, studentUid, itemKeys]);
+  }, [responses, survey, waves, schoolId, yearGroup, studentLogin, itemKeys]);
 
   return (
       <div className="section-card">
-        <h2 className="text-xl font-semibold">Item-level explorer (relabelled responses)</h2>
+        <h2 className="text-xl font-semibold">Item-level explorer (labelled responses)</h2>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <label className="daisy-select space-y-1">
             <span>Survey</span>
@@ -1277,7 +1267,7 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
           </label>
           <label className="daisy-select space-y-1">
             <span>Student</span>
-            <select value={studentUid} onChange={(e) => setStudentUid(e.target.value)}>
+            <select value={studentLogin} onChange={(e) => setStudentLogin(e.target.value)}>
               {studentOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
@@ -1287,7 +1277,7 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
           </label>
         </div>
         <p className="small-note mt-2">
-          View relabelled item scores by yeargroup or drill down to an individual student within that cohort.
+          View labelled item scores by yeargroup or drill down to an individual student within that cohort.
         </p>
         <div className="chart-box mt-4">
           <div ref={chartRef} className="h-[420px]" />
@@ -1296,7 +1286,6 @@ function ItemResponseChart({ responses, surveys, waves, schools, yearGroups, sch
       </div>
   );
 }
-
 
 function App() {
   const dataset = useMemo(() => buildDataset(20241201), []);
@@ -1419,11 +1408,15 @@ function App() {
     { key: 'password', label: 'Password' },
   ];
 
-  const studentCredentialColumns = [
+   const studentCredentialColumns = [
     { key: 'ttp', label: 'TTP', render: (_, row) => schoolToTtp[row.schoolId] || '—' },
     { key: 'schoolId', label: 'School', render: (value) => schoolLookup[value] || value },
+    { key: 'studentId', label: 'StudentId' },
     { key: 'yearGroup', label: 'Yeargroup' },
     { key: 'ethnicity', label: 'Ethnicity' },
+    { key: 'gender', label: 'Gender' },
+    { key: 'firstLanguage', label: 'First language' },
+    { key: 'sesCode', label: 'SES code' },
     { key: 'name', label: 'Student' },
     { key: 'id', label: 'Login ID' },
     { key: 'password', label: 'Password' },
@@ -1454,34 +1447,18 @@ function App() {
     { key: 'schoolId', label: 'School', render: (v) => schoolLookup[v] || v },
     { key: 'yearGroup', label: 'Yeargroup' },
     { key: 'ethnicity', label: 'Ethnicity' },
-    { key: 'studentId', label: 'Student' },
+    { key: 'gender', label: 'Gender' },
+    { key: 'firstLanguage', label: 'First language' },
+    { key: 'sesCode', label: 'SES code' },
+    { key: 'loginId', label: 'Student login' },
     { key: 'wave', label: 'Wave' },
     ...surveyItemColumns,
-  ];
-
-  const relabelledSurveyColumns = [
-    { key: 'ttp', label: 'TTP', render: (_, row) => schoolToTtp[row.schoolId] || '—' },
-    { key: 'schoolId', label: 'School', render: (v) => schoolLookup[v] || v },
-    { key: 'yearGroup', label: 'Yeargroup' },
-    { key: 'ethnicity', label: 'Ethnicity' },
-    { key: 'uid', label: 'Student' },
-    { key: 'wave', label: 'Wave' },
-    ...surveyItemColumns,
-  ];
-
-  const rewriteColumns = [
-    { key: 'ttp', label: 'TTP', render: (_, row) => schoolToTtp[row.schoolId] || '—' },
-    { key: 'studentId', label: 'Student ID' },
-    { key: 'ethnicity', label: 'Ethnicity' },
-    { key: 'schoolId', label: 'School', render: (v) => schoolLookup[v] || v },
-    { key: 'uid', label: 'UID' },
   ];
 
   const aggregateColumns = [
     { key: 'ttp', label: 'TTP', render: (_, row) => schoolToTtp[row.schoolId] || '—' },
     { key: 'schoolId', label: 'School', render: (v) => schoolLookup[v] || v },
     { key: 'yearGroup', label: 'Yeargroup' },
-    { key: 'ethnicity', label: 'Ethnicity' },
     { key: 'wave', label: 'Wave' },
     { key: 'phq9-n', label: 'PHQ9 N' },
     { key: 'phq9-mean', label: 'PHQ9 Mean Total' },
@@ -1489,6 +1466,18 @@ function App() {
     { key: 'gad7-n', label: 'GAD7 N' },
     { key: 'gad7-mean', label: 'GAD7 Mean Total' },
     { key: 'gad7-ci95', label: 'GAD7 95% CI' },
+  ];
+
+  const accessColumns = [
+    { key: 'dataset', label: 'Dataset / view' },
+    { key: 'access', label: 'Access level' },
+  ];
+
+  const datasetAccessRows = [
+    { dataset: 'Public dashboard (no IDs)', access: 'Everyone' },
+    { dataset: 'ID ↔ Student map', access: 'Schools' },
+    { dataset: 'Dashboard (no IDs)', access: 'Schools' },
+    { dataset: 'Dashboard (with IDs)', access: 'Trusted third parties' },
   ];
 
   const mapSurveyRow = (row) => {
@@ -1625,6 +1614,13 @@ function App() {
           />
           <TtpPanel ttps={dataset.ttps} schools={dataset.schools} />
 
+          <div className="section-card">
+            <h2 className="text-xl font-semibold">Dataset access</h2>
+            <p className="small-note">Access tiers for current views and datasets.</p>
+            <DataTable columns={accessColumns} rows={datasetAccessRows} />
+          </div>
+
+
           <DatasetSection
               title="ID + Password combinations"
               description="Credentials that are not assigned to an individual student, scoped by school and area."
@@ -1648,19 +1644,8 @@ function App() {
           />
 
           <DatasetSection
-              title="ID Rewrite Map"
-              description="Maps student IDs to UIDs for pseudonymisation."
-              columns={rewriteColumns}
-              rows={filterRows(dataset.rewriteMap)}
-              labelOptions={labelOptions}
-              assignedLabels={resolvedLabels('rewriteMap')}
-              onAddLabel={(labelId) => addLabelToSection('rewriteMap', labelId)}
-              onRemoveLabel={(labelId) => removeLabelFromSection('rewriteMap', labelId)}
-          />
-
-          <DatasetSection
               title="Labelled student survey responses"
-              description="Survey data labelled with student ID and wave."
+              description="Survey data labelled with student login and wave."
               columns={surveyColumns}
               rows={filterRows(dataset.surveyResponses, mapSurveyRow)}
               labelOptions={labelOptions}
@@ -1670,19 +1655,8 @@ function App() {
           />
 
           <DatasetSection
-              title="Relabelled student survey responses"
-              description="Survey data with student IDs rewritten to UIDs."
-              columns={relabelledSurveyColumns}
-              rows={filterRows(dataset.relabelledSurveyResponses, mapSurveyRow)}
-              labelOptions={labelOptions}
-              assignedLabels={resolvedLabels('relabelledSurveyResponses')}
-              onAddLabel={(labelId) => addLabelToSection('relabelledSurveyResponses', labelId)}
-              onRemoveLabel={(labelId) => removeLabelFromSection('relabelledSurveyResponses', labelId)}
-          />
-
-          <DatasetSection
               title="Static aggregated data"
-              description="Yeargroup-level aggregates by wave with confidence intervals, split by ethnicity and all-ethnicities totals."
+              description="Yeargroup-level aggregates by wave with confidence intervals (all ethnicities combined)."
               columns={aggregateColumns}
               rows={filterRows([...dataset.staticAggregated, ...dataset.staticAggregatedAgnostic])}
               labelOptions={labelOptions}
@@ -1701,7 +1675,7 @@ function App() {
           />
 
           <ItemResponseChart
-              responses={dataset.relabelledSurveyResponses}
+              responses={dataset.surveyResponses}
               surveys={dataset.surveys}
               waves={dataset.waves}
               schools={dataset.schools}
